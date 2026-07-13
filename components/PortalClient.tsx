@@ -1,20 +1,27 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  addSubtask,
+  createDeliverable,
   createTask,
   createUpdate,
+  deleteDeliverable,
   deleteDocument,
+  deleteSubtask,
   deleteTask,
   deleteUpdate,
   logout,
   setDeliverable,
+  toggleSubtask,
   toggleTask,
   uploadDocument,
 } from '@/app/actions';
 
 // ---------- types (serialized from the server page) ----------
 
+type Subtask = { id: string; title: string; done: boolean };
+type Attachment = { id: string; label: string };
 type Deliverable = {
   id: string;
   phase: number;
@@ -22,69 +29,141 @@ type Deliverable = {
   detail: string;
   status: string;
   note: string;
+  internalNote: string;
+  assignedTo: string;
+  dueDate: string | null;
+  updatedAt: string;
+  dependsOnId: string | null;
+  dependsOnTitle: string | null;
+  dependsOnDone: boolean;
+  subtasks: Subtask[];
+  attachments: Attachment[];
 };
 type Update = { id: string; title: string; body: string; pinned: boolean; createdAt: string };
 type Task = { id: string; title: string; note: string; dueDate: string | null; done: boolean };
-type Doc = { id: string; label: string; original: string; size: number; uploadedAt: string };
-type Msg = { id: string; sender: string; body: string; createdAt: string; mine: boolean };
+type Doc = {
+  id: string;
+  label: string;
+  original: string;
+  size: number;
+  uploadedAt: string;
+  deliverableTitle: string | null;
+};
+type Activity = { id: string; actor: string; action: string; createdAt: string };
+type Msg = {
+  id: string;
+  sender: string;
+  body: string;
+  tag: string;
+  createdAt: string;
+  readAt: string | null;
+  mine: boolean;
+};
 
 export type PortalData = {
   deliverables: Deliverable[];
   updates: Update[];
   tasks: Task[];
   documents: Doc[];
+  activity: Activity[];
 };
 
-// ---------- status + formatting helpers ----------
+// ---------- constants ----------
 
-const STATUS: Record<
-  string,
-  { label: string; bar: string; pill: string; row: string }
-> = {
+export const PHASES: Record<number, string> = {
+  1: 'Production Package',
+  2: 'Content Engine',
+  3: 'Course Build',
+  4: 'Outreach & PR',
+  5: 'Quarterly Review',
+};
+
+const STATUS: Record<string, { label: string; bar: string; pill: string; dot: string }> = {
   not_started: {
     label: 'Not Started',
     bar: 'bg-gray-300',
     pill: 'bg-gray-500/10 text-gray-500 border border-gray-400/30',
-    row: 'border-black/10 bg-white hover:bg-black/[.03]',
+    dot: 'bg-gray-400',
   },
   in_progress: {
     label: 'In Progress',
     bar: 'bg-yellow-500',
     pill: 'bg-yellow-500/20 text-yellow-700 border border-yellow-500/30',
-    row: 'border-yellow-500/30 bg-yellow-500/10 hover:bg-yellow-500/20',
+    dot: 'bg-yellow-500',
   },
-  in_review: {
-    label: 'In Review',
+  waiting_christina: {
+    label: 'Waiting on Christina',
+    bar: 'bg-orange-500',
+    pill: 'bg-orange-500/20 text-orange-700 border border-orange-500/30',
+    dot: 'bg-orange-500',
+  },
+  waiting_glenn: {
+    label: 'Waiting on Glenn',
+    bar: 'bg-blue-500',
+    pill: 'bg-blue-500/20 text-blue-700 border border-blue-500/30',
+    dot: 'bg-blue-500',
+  },
+  review_needed: {
+    label: 'Review Needed',
     bar: 'bg-purple-500',
     pill: 'bg-purple-500/20 text-purple-700 border border-purple-500/30',
-    row: 'border-purple-500/30 bg-purple-500/10 hover:bg-purple-500/20',
+    dot: 'bg-purple-500',
   },
-  done: {
-    label: 'Done',
+  completed: {
+    label: 'Completed',
     bar: 'bg-green-500',
     pill: 'bg-green-500/20 text-green-700 border border-green-500/30',
-    row: 'border-green-500/20 bg-green-500/10 hover:bg-green-500/20',
+    dot: 'bg-green-500',
   },
 };
 
+const ASSIGNEES: Record<string, string> = {
+  glenn: 'Glenn',
+  christina: 'Christina',
+  external: 'External',
+};
+
 const fmtDate = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+const fmtDateTime = (iso: string) =>
+  new Date(iso).toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
 
 const fmtBytes = (n: number) =>
   n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
 
-// ---------- sidebar icons (heroicon paths, same style as TrapLawPro) ----------
+const dateInputValue = (iso: string | null) => (iso ? iso.slice(0, 10) : '');
 
 const ICONS: Record<string, string> = {
   dashboard: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6',
   deliverables: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4',
+  checkpoint: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z',
   updates: 'M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z',
   tasks: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-1 7l-3 3-1.5-1.5',
   documents: 'M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z',
   'secure-message':
     'M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z',
   contact: 'M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z',
+  activity: 'M13 10V3L4 14h7v7l9-11h-7z',
 };
+
+// ---------- small shared bits ----------
+
+function ProgressBar({ pct, className = '' }: { pct: number; className?: string }) {
+  return (
+    <div className={`h-2 rounded-full bg-black/10 overflow-hidden ${className}`}>
+      <div
+        className={`h-full rounded-full transition-all ${pct >= 100 ? 'bg-green-500' : 'bg-[#1d3557]'}`}
+        style={{ width: `${Math.min(100, pct)}%` }}
+      />
+    </div>
+  );
+}
 
 // ---------- component ----------
 
@@ -101,28 +180,29 @@ export function PortalClient({
 }) {
   const isAdmin = role === 'admin';
   const [activeSection, setActiveSection] = useState('dashboard');
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [sortByDue, setSortByDue] = useState(false);
 
-  // --- secure messaging (same polling pattern as TrapLawPro) ---
+  // --- secure messaging (polling, same pattern as TrapLawPro) ---
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [msgInput, setMsgInput] = useState('');
+  const [msgTag, setMsgTag] = useState('');
   const [msgSending, setMsgSending] = useState(false);
   const [msgUnread, setMsgUnread] = useState(0);
 
   const loadUnread = async () => {
     try {
       const r = await fetch('/api/messages/unread');
-      if (r.ok) {
-        const d = await r.json();
-        setMsgUnread(d.unread || 0);
-      }
+      if (r.ok) setMsgUnread((await r.json()).unread || 0);
     } catch {}
   };
   const loadMessages = async () => {
     try {
       const r = await fetch('/api/messages');
       if (r.ok) {
-        const d = await r.json();
-        setMsgs(d.messages || []);
+        setMsgs((await r.json()).messages || []);
         setMsgUnread(0);
       }
     } catch {}
@@ -135,10 +215,11 @@ export function PortalClient({
       const r = await fetch('/api/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: text }),
+        body: JSON.stringify({ body: text, tag: msgTag }),
       });
       if (r.ok) {
         setMsgInput('');
+        setMsgTag('');
         await loadMessages();
       }
     } finally {
@@ -160,12 +241,52 @@ export function PortalClient({
   }, [activeSection]);
 
   // --- derived stats ---
-  const phase1 = data.deliverables.filter((d) => d.phase === 1);
-  const phase2 = data.deliverables.filter((d) => d.phase === 2);
-  const p1done = phase1.filter((d) => d.status === 'done').length;
-  const p1pct = phase1.length ? Math.round((p1done / phase1.length) * 100) : 0;
-  const inProgress = data.deliverables.filter((d) => d.status === 'in_progress').length;
+  const all = data.deliverables;
+  const byPhase = (p: number) => all.filter((d) => d.phase === p);
+  const phasesWithContent = Object.keys(PHASES)
+    .map(Number)
+    .filter((p) => byPhase(p).length > 0 || isAdmin);
+  const completedCount = all.filter((d) => d.status === 'completed').length;
+  const overallPct = all.length ? Math.round((completedCount / all.length) * 100) : 0;
+  const phasePct = (p: number) => {
+    const items = byPhase(p);
+    return items.length
+      ? Math.round((items.filter((d) => d.status === 'completed').length / items.length) * 100)
+      : 0;
+  };
+  const inProgress = all.filter((d) => d.status === 'in_progress').length;
+  const waitingChristina = all.filter((d) => d.status === 'waiting_christina').length;
+  const reviewNeeded = all.filter((d) => d.status === 'review_needed').length;
   const openTasks = data.tasks.filter((t) => !t.done).length;
+
+  const now = Date.now();
+  const weekAgo = now - 7 * 86400000;
+  const checkpoint = {
+    completed: all.filter(
+      (d) => d.status === 'completed' && new Date(d.updatedAt).getTime() >= weekAgo
+    ),
+    pending: all.filter((d) => ['in_progress', 'review_needed'].includes(d.status)),
+    blocked: all.filter((d) => d.status.startsWith('waiting_')),
+    next: all
+      .filter((d) => d.status === 'not_started')
+      .sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'))
+      .slice(0, 5),
+  };
+
+  const filtered = useMemo(() => {
+    let items = all;
+    if (statusFilter !== 'all') items = items.filter((d) => d.status === statusFilter);
+    if (query.trim()) {
+      const q = query.trim().toLowerCase();
+      items = items.filter(
+        (d) => d.title.toLowerCase().includes(q) || d.detail.toLowerCase().includes(q)
+      );
+    }
+    if (sortByDue) {
+      items = [...items].sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
+    }
+    return items;
+  }, [all, statusFilter, query, sortByDue]);
 
   // --- navigation ---
   const navGroups = [
@@ -174,13 +295,17 @@ export function PortalClient({
       items: [
         { id: 'dashboard', label: 'Mission Control' },
         { id: 'deliverables', label: isAdmin ? 'Deliverable Status' : 'Deliverables' },
+        { id: 'checkpoint', label: 'Weekly Checkpoint' },
         { id: 'updates', label: isAdmin ? 'Post Updates' : 'Progress Updates' },
         { id: 'tasks', label: isAdmin ? "Christina's Tasks" : 'Your Tasks' },
       ],
     },
     {
       label: 'Reports & Documents',
-      items: [{ id: 'documents', label: 'Documents' }],
+      items: [
+        { id: 'documents', label: 'Documents' },
+        ...(isAdmin ? [{ id: 'activity', label: 'Activity Log' }] : []),
+      ],
     },
     {
       label: 'Communication',
@@ -195,43 +320,247 @@ export function PortalClient({
     },
   ];
 
-  const sessionLabel = isAdmin
-    ? 'Session · Glenn Carter (Admin)'
-    : 'Session · Christina Skytt';
-
   const inputCls =
     'w-full px-4 py-3 border border-black/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d3557] bg-white';
+  const smallInputCls =
+    'px-3 py-2 border border-black/10 rounded-lg text-xs bg-white focus:outline-none focus:ring-1 focus:ring-[#1d3557]';
   const primaryBtn =
     'px-4 py-2 bg-[#1d3557] hover:bg-[#122947] text-white font-bold rounded-lg transition text-xs';
-  const panelCls = 'bg-white border border-black/10 rounded-2xl p-6';
+  const panelCls = 'bg-white border border-black/10 rounded-2xl p-4 sm:p-6';
 
-  const deliverableRow = (d: Deliverable) => {
+  // ---------- deliverable card ----------
+
+  const deliverableCard = (d: Deliverable) => {
     const s = STATUS[d.status] ?? STATUS.not_started;
+    const isOpen = !!expanded[d.id];
+    const subDone = d.subtasks.filter((x) => x.done).length;
+    const subPct = d.subtasks.length ? Math.round((subDone / d.subtasks.length) * 100) : null;
+    const overdue =
+      d.dueDate && d.status !== 'completed' && new Date(d.dueDate).getTime() < now;
+
     return (
-      <div
-        key={d.id}
-        className={`flex items-center justify-between p-4 rounded-xl border transition-all ${s.row}`}
-      >
-        <div className="flex items-center gap-4 min-w-0">
-          <div className={`w-2 h-10 rounded-full flex-shrink-0 ${s.bar}`} />
-          <div className="min-w-0">
-            <p className="font-bold text-sm text-[#111]">{d.title}</p>
-            <p className="text-xs text-[#555] mc-mono truncate">{d.detail}</p>
-            {d.note && <p className="text-xs text-[#1d3557] mt-0.5 italic">Note: {d.note}</p>}
-          </div>
-        </div>
-        <span
-          className={`ml-3 flex-shrink-0 px-3 py-1 rounded-full text-xs font-black mc-mono ${s.pill}`}
+      <div key={d.id} className="rounded-xl border border-black/10 bg-white overflow-hidden">
+        {/* Row */}
+        <button
+          onClick={() => setExpanded((e) => ({ ...e, [d.id]: !e[d.id] }))}
+          className="w-full flex items-center justify-between p-4 text-left hover:bg-black/[.02] transition"
         >
-          {s.label}
-        </span>
+          <div className="flex items-center gap-4 min-w-0">
+            <div className={`w-2 h-10 rounded-full flex-shrink-0 ${s.bar}`} />
+            <div className="min-w-0">
+              <p className="font-bold text-sm text-[#111]">{d.title}</p>
+              <p className="text-xs text-[#555] mc-mono truncate">
+                {ASSIGNEES[d.assignedTo] ?? d.assignedTo}
+                {d.dueDate && (
+                  <span className={overdue ? 'text-red-500 font-bold' : ''}>
+                    {' '}· due {fmtDate(d.dueDate)}{overdue ? ' — OVERDUE' : ''}
+                  </span>
+                )}
+                {subPct !== null && ` · ${subDone}/${d.subtasks.length} subtasks`}
+                {' '}· updated {fmtDate(d.updatedAt)}
+              </p>
+              {subPct !== null && <ProgressBar pct={subPct} className="mt-1.5 max-w-[200px]" />}
+            </div>
+          </div>
+          <div className="flex items-center gap-3 flex-shrink-0 ml-3">
+            <span className={`px-3 py-1 rounded-full text-xs font-black mc-mono ${s.pill}`}>
+              {s.label}
+            </span>
+            <span className="text-[#555] font-black">{isOpen ? '−' : '+'}</span>
+          </div>
+        </button>
+
+        {/* Expansion panel */}
+        {isOpen && (
+          <div className="border-t border-black/10 p-4 sm:p-5 bg-[#faf8f3] space-y-4">
+            {d.detail && <p className="text-xs text-[#555]">{d.detail}</p>}
+
+            {d.dependsOnTitle && (
+              <p className={`text-xs mc-mono ${d.dependsOnDone ? 'text-[#555]' : 'text-orange-600 font-bold'}`}>
+                ⛓ Depends on: {d.dependsOnTitle} {d.dependsOnDone ? '(completed)' : '(not completed yet)'}
+              </p>
+            )}
+
+            {d.note && (
+              <div className="text-xs bg-white border border-black/10 rounded-lg p-3">
+                <span className="mc-mono font-black uppercase text-[10px] text-[#1d3557]">
+                  Note{isAdmin ? ' (client-visible)' : ' from Glenn'}:
+                </span>{' '}
+                {d.note}
+              </div>
+            )}
+            {isAdmin && d.internalNote && (
+              <div className="text-xs bg-amber-50 border border-amber-200 rounded-lg p-3">
+                <span className="mc-mono font-black uppercase text-[10px] text-amber-700">
+                  Internal note:
+                </span>{' '}
+                {d.internalNote}
+              </div>
+            )}
+
+            {/* Subtasks */}
+            {(d.subtasks.length > 0 || isAdmin) && (
+              <div>
+                <p className="text-[10px] mc-mono font-black uppercase text-[#555] mb-2">
+                  Subtasks {subPct !== null && `— ${subPct}%`}
+                </p>
+                <div className="space-y-1.5">
+                  {d.subtasks.map((st) => (
+                    <div key={st.id} className="flex items-center gap-2.5">
+                      {isAdmin ? (
+                        <form action={toggleSubtask}>
+                          <input type="hidden" name="id" value={st.id} />
+                          <button
+                            className={`h-5 w-5 rounded border text-[10px] font-black leading-4 ${
+                              st.done
+                                ? 'bg-green-500 border-green-500 text-white'
+                                : 'border-black/20 bg-white text-transparent hover:text-black/30'
+                            }`}
+                          >
+                            ✓
+                          </button>
+                        </form>
+                      ) : (
+                        <span
+                          className={`h-5 w-5 rounded border text-[10px] font-black leading-4 text-center ${
+                            st.done
+                              ? 'bg-green-500 border-green-500 text-white'
+                              : 'border-black/20 bg-white text-transparent'
+                          }`}
+                        >
+                          ✓
+                        </span>
+                      )}
+                      <span className={`text-xs ${st.done ? 'line-through text-[#999]' : 'text-[#111]'}`}>
+                        {st.title}
+                      </span>
+                      {isAdmin && (
+                        <form action={deleteSubtask} className="ml-auto">
+                          <input type="hidden" name="id" value={st.id} />
+                          <button className="text-[10px] text-red-400 hover:text-red-600 font-bold">✕</button>
+                        </form>
+                      )}
+                    </div>
+                  ))}
+                  {isAdmin && (
+                    <form action={addSubtask} className="flex gap-2 pt-1">
+                      <input type="hidden" name="deliverableId" value={d.id} />
+                      <input
+                        name="title"
+                        required
+                        placeholder="Add subtask…"
+                        className={`${smallInputCls} flex-1`}
+                      />
+                      <button className={primaryBtn}>Add</button>
+                    </form>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Attachments */}
+            {d.attachments.length > 0 && (
+              <div>
+                <p className="text-[10px] mc-mono font-black uppercase text-[#555] mb-2">Attachments</p>
+                <div className="flex flex-wrap gap-2">
+                  {d.attachments.map((a) => (
+                    <a
+                      key={a.id}
+                      href={`/api/files/${a.id}`}
+                      className="text-xs px-3 py-1.5 bg-white border border-black/10 rounded-full hover:border-[#1d3557] text-[#1d3557] font-semibold"
+                    >
+                      📎 {a.label}
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Admin edit form */}
+            {isAdmin && (
+              <form
+                action={setDeliverable}
+                className="border-t border-black/10 pt-4 grid gap-3 sm:grid-cols-2"
+              >
+                <input type="hidden" name="id" value={d.id} />
+                <label className="text-xs text-[#555]">
+                  Status
+                  <select name="status" defaultValue={d.status} className={`${smallInputCls} w-full mt-1`}>
+                    {Object.entries(STATUS).map(([v, m]) => (
+                      <option key={v} value={v}>{m.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-xs text-[#555]">
+                  Assigned to
+                  <select name="assignedTo" defaultValue={d.assignedTo} className={`${smallInputCls} w-full mt-1`}>
+                    {Object.entries(ASSIGNEES).map(([v, l]) => (
+                      <option key={v} value={v}>{l}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-xs text-[#555]">
+                  Due date
+                  <input type="date" name="dueDate" defaultValue={dateInputValue(d.dueDate)} className={`${smallInputCls} w-full mt-1`} />
+                </label>
+                <label className="text-xs text-[#555]">
+                  Depends on
+                  <select name="dependsOnId" defaultValue={d.dependsOnId ?? ''} className={`${smallInputCls} w-full mt-1`}>
+                    <option value="">— none —</option>
+                    {all
+                      .filter((x) => x.id !== d.id)
+                      .map((x) => (
+                        <option key={x.id} value={x.id}>{x.title}</option>
+                      ))}
+                  </select>
+                </label>
+                <label className="text-xs text-[#555] sm:col-span-2">
+                  Client-visible note
+                  <input name="note" defaultValue={d.note} placeholder="Shown to Christina" className={`${smallInputCls} w-full mt-1`} />
+                </label>
+                <label className="text-xs text-[#555] sm:col-span-2">
+                  Internal note (only you)
+                  <input name="internalNote" defaultValue={d.internalNote} placeholder="Never shown to the client" className={`${smallInputCls} w-full mt-1 bg-amber-50`} />
+                </label>
+                <div className="sm:col-span-2 flex items-center justify-between">
+                  <button className={primaryBtn}>Save Changes</button>
+                </div>
+              </form>
+            )}
+            {isAdmin && (
+              <form action={deleteDeliverable} className="text-right">
+                <input type="hidden" name="id" value={d.id} />
+                <button className="text-[10px] font-bold text-red-400 hover:text-red-600">
+                  Delete deliverable
+                </button>
+              </form>
+            )}
+          </div>
+        )}
       </div>
     );
   };
 
+  const checkpointList = (items: Deliverable[], empty: string) => (
+    <div className="space-y-2">
+      {items.map((d) => {
+        const s = STATUS[d.status] ?? STATUS.not_started;
+        return (
+          <div key={d.id} className="flex items-center gap-3 p-3 rounded-lg bg-white border border-black/10">
+            <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${s.dot}`} />
+            <span className="text-sm font-semibold text-[#111] flex-1 min-w-0 truncate">{d.title}</span>
+            <span className="text-[10px] mc-mono text-[#555] flex-shrink-0">
+              {PHASES[d.phase]}{d.dueDate ? ` · due ${fmtDate(d.dueDate)}` : ''}
+            </span>
+          </div>
+        );
+      })}
+      {items.length === 0 && <p className="text-xs text-[#999] italic">{empty}</p>}
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-[#faf8f3] text-[#111]">
-      {/* Secure-session banner */}
       <div className="bg-[#1d3557] text-white py-2 px-6 text-center text-sm font-medium">
         {isAdmin
           ? 'Admin Portal - Secure Session - Northern Star Systems'
@@ -250,7 +579,9 @@ export function PortalClient({
             </span>
           </div>
           <div className="flex items-center space-x-4">
-            <span className="hidden md:inline text-sm text-[#555]">{sessionLabel}</span>
+            <span className="hidden md:inline text-sm text-[#555]">
+              {isAdmin ? 'Session · Glenn Carter (Admin)' : 'Session · Christina Skytt'}
+            </span>
             <form action={logout}>
               <button className="px-4 py-2 bg-red-50 hover:bg-red-100 border border-red-300 text-red-700 rounded-lg text-sm transition">
                 Logout
@@ -258,16 +589,13 @@ export function PortalClient({
             </form>
           </div>
         </div>
-        {/* Mobile nav chips */}
         <nav className="lg:hidden px-3 pb-2 flex gap-1.5 overflow-x-auto">
           {navGroups.flatMap((g) => g.items).map((item) => (
             <button
               key={item.id}
               onClick={() => setActiveSection(item.id)}
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                activeSection === item.id
-                  ? 'bg-[#1d3557] text-white'
-                  : 'bg-black/5 text-[#555]'
+                activeSection === item.id ? 'bg-[#1d3557] text-white' : 'bg-black/5 text-[#555]'
               }`}
             >
               {item.label}
@@ -301,18 +629,8 @@ export function PortalClient({
                           : 'text-[#555] hover:text-[#111] hover:bg-black/5'
                       }`}
                     >
-                      <svg
-                        className="h-5 w-5 flex-shrink-0"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d={ICONS[item.id] ?? ICONS.dashboard}
-                        />
+                      <svg className="h-5 w-5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={ICONS[item.id] ?? ICONS.dashboard} />
                       </svg>
                       <span className="text-left text-sm flex-1">{item.label}</span>
                       {(item as any).badge && (
@@ -333,7 +651,7 @@ export function PortalClient({
           {/* ---------------- MISSION CONTROL ---------------- */}
           {activeSection === 'dashboard' && (
             <div>
-              <div className="flex flex-col sm:flex-row items-start justify-between gap-4 mb-8">
+              <div className="flex flex-col sm:flex-row items-start justify-between gap-4 mb-6">
                 <div>
                   <div className="flex items-center gap-2 mb-1">
                     <span className="mc-pulse text-[#c65a2e] text-xs">●</span>
@@ -342,33 +660,43 @@ export function PortalClient({
                     </span>
                   </div>
                   <h1 className="text-3xl sm:text-4xl font-black tracking-tight uppercase italic text-[#111]">
-                    {isAdmin ? 'Admin' : 'Client'}{' '}
+                    {isAdmin ? 'Admin ' : 'Client '}
                     <span className="text-[#1d3557]">Mission Control</span>
                   </h1>
                   <p className="text-[#555] mc-mono text-xs mt-1">
                     {isAdmin
-                      ? `Glenn Carter — Love Is Magic engagement — ${data.deliverables.length} deliverables under management`
-                      : 'Christina Skytt — Love Is Magic — Phase 1 · 6-Week Production Package'}
+                      ? `Glenn Carter — Love Is Magic engagement — ${all.length} deliverables under management`
+                      : 'Christina Skytt — Love Is Magic — Production Engagement'}
                   </p>
                 </div>
                 <div className="text-left sm:text-right">
-                  <div className="text-[10px] text-[#555] mc-mono mb-1 uppercase">
-                    Phase 1 Complete
-                  </div>
-                  <div className="font-black text-green-500 mc-mono text-4xl">{p1pct}%</div>
+                  <div className="text-[10px] text-[#555] mc-mono mb-1 uppercase">Overall Progress</div>
+                  <div className="font-black text-green-500 mc-mono text-4xl">{overallPct}%</div>
                   <div className="text-[10px] text-[#555] mc-mono">
-                    {p1done} of {phase1.length} deliverables done
+                    {completedCount} of {all.length} deliverables completed
                   </div>
                 </div>
               </div>
 
+              <ProgressBar pct={overallPct} className="mb-8 h-3" />
+
               {/* KPI Row */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
                 {[
-                  { l: 'Deliverables Done', v: String(p1done + phase2.filter((d) => d.status === 'done').length), s: 'across both phases', col: 'text-green-500' },
+                  { l: 'Completed', v: String(completedCount), s: 'across all phases', col: 'text-green-500' },
                   { l: 'In Progress', v: String(inProgress), s: 'moving right now', col: 'text-yellow-500' },
-                  { l: isAdmin ? 'Open Client Tasks' : 'Your Open Tasks', v: String(openTasks), s: openTasks > 0 ? 'action needed' : 'all clear', col: openTasks > 0 ? 'text-red-400' : 'text-[#111]' },
-                  { l: 'Progress Updates', v: String(data.updates.length), s: 'posted to this portal', col: 'text-purple-400' },
+                  {
+                    l: isAdmin ? 'Waiting on Christina' : 'Waiting on You',
+                    v: String(waitingChristina),
+                    s: waitingChristina > 0 ? 'action needed' : 'nothing blocked',
+                    col: waitingChristina > 0 ? 'text-orange-500' : 'text-[#111]',
+                  },
+                  {
+                    l: isAdmin ? 'Review Needed' : 'Your Open Tasks',
+                    v: String(isAdmin ? reviewNeeded : openTasks),
+                    s: isAdmin ? 'awaiting your review' : openTasks > 0 ? 'see Your Tasks' : 'all clear',
+                    col: 'text-purple-400',
+                  },
                 ].map((s, i) => (
                   <div key={i} className="bg-white border border-black/10 rounded-xl p-5">
                     <p className="text-[10px] mc-mono uppercase text-[#555] mb-1">{s.l}</p>
@@ -378,92 +706,153 @@ export function PortalClient({
                 ))}
               </div>
 
-              {/* Phase 1 deliverables */}
+              {/* Phase progress */}
               <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-6 mb-6">
-                <div className="flex items-center justify-between mb-5">
-                  <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-[#555]">
-                    Phase 1 — Production Package
-                  </h2>
-                  <span className="text-xs px-3 py-1 bg-[#1d3557]/10 text-[#1d3557] font-bold rounded-full mc-mono">
-                    6 weeks
-                  </span>
+                <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-[#555] mb-5">
+                  Phase Progress
+                </h2>
+                <div className="space-y-4">
+                  {Object.entries(PHASES).map(([num, label]) => {
+                    const p = Number(num);
+                    const items = byPhase(p);
+                    if (items.length === 0) return null;
+                    const pct = phasePct(p);
+                    return (
+                      <div key={num}>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-sm font-bold text-[#111]">
+                            Phase {num} — {label}
+                          </span>
+                          <span className="text-xs mc-mono text-[#555]">
+                            {items.filter((d) => d.status === 'completed').length}/{items.length} · {pct}%
+                          </span>
+                        </div>
+                        <ProgressBar pct={pct} />
+                      </div>
+                    );
+                  })}
                 </div>
-                <div className="space-y-3">{phase1.map(deliverableRow)}</div>
               </div>
 
-              {/* Phase 2 deliverables */}
-              <div className="bg-white border border-black/10 rounded-2xl p-4 sm:p-6">
-                <div className="flex items-center justify-between mb-5">
-                  <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-[#555]">
-                    Phase 2 — Strategic + Production Retainer
-                  </h2>
-                  <span className="text-xs px-3 py-1 bg-[#1d3557]/10 text-[#1d3557] font-bold rounded-full mc-mono">
-                    3 months
-                  </span>
-                </div>
-                <div className="space-y-3">{phase2.map(deliverableRow)}</div>
-              </div>
+              {/* Deliverables by phase */}
+              {Object.entries(PHASES).map(([num, label]) => {
+                const items = byPhase(Number(num));
+                if (items.length === 0) return null;
+                return (
+                  <div key={num} className="bg-white border border-black/10 rounded-2xl p-4 sm:p-6 mb-6">
+                    <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-[#555] mb-5">
+                      Phase {num} — {label}
+                    </h2>
+                    <div className="space-y-3">{items.map(deliverableCard)}</div>
+                  </div>
+                );
+              })}
             </div>
           )}
 
-          {/* ---------------- DELIVERABLES ---------------- */}
+          {/* ---------------- DELIVERABLES (search/filter/sort) ---------------- */}
           {activeSection === 'deliverables' && (
             <div>
               <h1 className="text-3xl font-bold text-[#111] mb-2">
                 {isAdmin ? 'Deliverable Status' : 'Deliverables'}
               </h1>
-              <p className="text-[#555] mb-8">
+              <p className="text-[#555] mb-6">
                 {isAdmin
-                  ? 'Set the status Christina sees. Notes appear on her portal.'
-                  : 'Everything included in your engagement, and where each piece stands.'}
+                  ? 'Full production control: status, assignee, due dates, subtasks, notes, dependencies.'
+                  : 'Everything in your engagement — expand any item for subtasks, notes, and files.'}
               </p>
-              {[
-                { label: 'Phase 1 — Production Package', items: phase1 },
-                { label: 'Phase 2 — Strategic + Production Retainer', items: phase2 },
-              ].map((group) => (
-                <div key={group.label} className={`${panelCls} mb-6`}>
-                  <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-[#555] mb-5">
-                    {group.label}
-                  </h2>
-                  <div className="space-y-3">
-                    {group.items.map((d) =>
-                      isAdmin ? (
-                        <form
-                          key={d.id}
-                          action={setDeliverable}
-                          className="flex flex-wrap items-center gap-3 p-4 rounded-xl border border-black/10 bg-white"
-                        >
-                          <input type="hidden" name="id" value={d.id} />
-                          <div className={`w-2 h-10 rounded-full flex-shrink-0 ${(STATUS[d.status] ?? STATUS.not_started).bar}`} />
-                          <span className="font-bold text-sm text-[#111] flex-1 min-w-[160px]">
-                            {d.title}
-                          </span>
-                          <select
-                            name="status"
-                            defaultValue={d.status}
-                            className="px-3 py-2 border border-black/10 rounded-lg text-xs bg-white"
-                          >
-                            {Object.entries(STATUS).map(([value, meta]) => (
-                              <option key={value} value={value}>
-                                {meta.label}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            name="note"
-                            defaultValue={d.note}
-                            placeholder="Note shown to Christina (optional)"
-                            className="flex-1 min-w-[180px] px-3 py-2 border border-black/10 rounded-lg text-xs"
-                          />
-                          <button className={primaryBtn}>Save</button>
+
+              {/* Toolbar */}
+              <div className="flex flex-wrap gap-3 mb-6 items-center">
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search deliverables…"
+                  className={`${smallInputCls} w-56`}
+                />
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className={smallInputCls}
+                >
+                  <option value="all">All statuses</option>
+                  {Object.entries(STATUS).map(([v, m]) => (
+                    <option key={v} value={v}>{m.label}</option>
+                  ))}
+                </select>
+                <label className="flex items-center gap-2 text-xs text-[#555]">
+                  <input type="checkbox" checked={sortByDue} onChange={(e) => setSortByDue(e.target.checked)} />
+                  Sort by due date
+                </label>
+                <span className="text-xs mc-mono text-[#999] ml-auto">
+                  {filtered.length} of {all.length} shown
+                </span>
+              </div>
+
+              {sortByDue || statusFilter !== 'all' || query.trim() ? (
+                <div className="space-y-3">{filtered.map(deliverableCard)}</div>
+              ) : (
+                Object.entries(PHASES).map(([num, label]) => {
+                  const items = byPhase(Number(num));
+                  if (items.length === 0 && !isAdmin) return null;
+                  return (
+                    <div key={num} className={`${panelCls} mb-6`}>
+                      <div className="flex items-center justify-between mb-2">
+                        <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-[#555]">
+                          Phase {num} — {label}
+                        </h2>
+                        <span className="text-xs mc-mono text-[#555]">{phasePct(Number(num))}%</span>
+                      </div>
+                      <ProgressBar pct={phasePct(Number(num))} className="mb-4" />
+                      <div className="space-y-3">{items.map(deliverableCard)}</div>
+                      {isAdmin && (
+                        <form action={createDeliverable} className="flex flex-wrap gap-2 mt-4 pt-4 border-t border-black/10">
+                          <input type="hidden" name="phase" value={num} />
+                          <input name="title" required placeholder={`Add deliverable to Phase ${num}…`} className={`${smallInputCls} flex-1 min-w-[180px]`} />
+                          <input name="detail" placeholder="Short description (optional)" className={`${smallInputCls} flex-1 min-w-[180px]`} />
+                          <button className={primaryBtn}>Add</button>
                         </form>
-                      ) : (
-                        deliverableRow(d)
-                      )
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* ---------------- WEEKLY CHECKPOINT ---------------- */}
+          {activeSection === 'checkpoint' && (
+            <div>
+              <h1 className="text-3xl font-bold text-[#111] mb-2">Weekly Checkpoint</h1>
+              <p className="text-[#555] mb-8">
+                Auto-generated from live deliverable data — what moved, what&rsquo;s stuck, what&rsquo;s next.
+              </p>
+              <div className="grid gap-6 lg:grid-cols-2">
+                <div className={panelCls}>
+                  <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-green-600 mb-4">
+                    ✓ Completed this week
+                  </h2>
+                  {checkpointList(checkpoint.completed, 'Nothing completed in the last 7 days.')}
                 </div>
-              ))}
+                <div className={panelCls}>
+                  <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-yellow-600 mb-4">
+                    ▸ In motion
+                  </h2>
+                  {checkpointList(checkpoint.pending, 'Nothing currently in progress.')}
+                </div>
+                <div className={panelCls}>
+                  <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-orange-600 mb-4">
+                    ⏸ Blocked / waiting
+                  </h2>
+                  {checkpointList(checkpoint.blocked, 'Nothing is blocked. Clean board.')}
+                </div>
+                <div className={panelCls}>
+                  <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-[#1d3557] mb-4">
+                    → Up next
+                  </h2>
+                  {checkpointList(checkpoint.next, 'No queued deliverables.')}
+                </div>
+              </div>
             </div>
           )}
 
@@ -480,19 +869,8 @@ export function PortalClient({
               </p>
               {isAdmin && (
                 <form action={createUpdate} className={`${panelCls} mb-6 space-y-3 max-w-3xl`}>
-                  <input
-                    name="title"
-                    required
-                    placeholder="Title — e.g. Week 3: speaker page is live"
-                    className={inputCls}
-                  />
-                  <textarea
-                    name="body"
-                    required
-                    rows={4}
-                    placeholder="What happened, what's next…"
-                    className={`${inputCls} resize-y`}
-                  />
+                  <input name="title" required placeholder="Title — e.g. Week 3: speaker page is live" className={inputCls} />
+                  <textarea name="body" required rows={4} placeholder="What happened, what's next…" className={`${inputCls} resize-y`} />
                   <div className="flex items-center justify-between">
                     <label className="flex items-center gap-2 text-xs text-[#555]">
                       <input type="checkbox" name="pinned" /> Pin to top
@@ -514,21 +892,15 @@ export function PortalClient({
                         {isAdmin && (
                           <form action={deleteUpdate}>
                             <input type="hidden" name="id" value={u.id} />
-                            <button className="text-xs font-bold text-red-400 hover:text-red-600">
-                              Delete
-                            </button>
+                            <button className="text-xs font-bold text-red-400 hover:text-red-600">Delete</button>
                           </form>
                         )}
                       </div>
                     </div>
-                    <p className="mt-2 text-sm text-[#333] leading-relaxed whitespace-pre-wrap">
-                      {u.body}
-                    </p>
+                    <p className="mt-2 text-sm text-[#333] leading-relaxed whitespace-pre-wrap">{u.body}</p>
                   </div>
                 ))}
-                {data.updates.length === 0 && (
-                  <p className="text-sm text-[#999] italic">No updates posted yet.</p>
-                )}
+                {data.updates.length === 0 && <p className="text-sm text-[#999] italic">No updates posted yet.</p>}
               </div>
             </div>
           )}
@@ -546,23 +918,10 @@ export function PortalClient({
               </p>
               {isAdmin && (
                 <form action={createTask} className={`${panelCls} mb-6 space-y-3 max-w-3xl`}>
-                  <input
-                    name="title"
-                    required
-                    placeholder="Task — e.g. Record intro video selfie clips"
-                    className={inputCls}
-                  />
+                  <input name="title" required placeholder="Task — e.g. Record intro video selfie clips" className={inputCls} />
                   <div className="flex flex-wrap gap-3">
-                    <input
-                      name="note"
-                      placeholder="Details (optional)"
-                      className={`${inputCls} flex-1 min-w-[180px]`}
-                    />
-                    <input
-                      type="date"
-                      name="dueDate"
-                      className="px-3 py-2 border border-black/10 rounded-lg text-sm bg-white"
-                    />
+                    <input name="note" placeholder="Details (optional)" className={`${inputCls} flex-1 min-w-[180px]`} />
+                    <input type="date" name="dueDate" className="px-3 py-2 border border-black/10 rounded-lg text-sm bg-white" />
                     <button className={primaryBtn}>Add Task</button>
                   </div>
                 </form>
@@ -572,16 +931,13 @@ export function PortalClient({
                   <div
                     key={t.id}
                     className={`flex items-center gap-4 p-4 rounded-xl border transition ${
-                      t.done
-                        ? 'border-green-500/20 bg-green-500/10 opacity-70'
-                        : 'border-black/10 bg-white'
+                      t.done ? 'border-green-500/20 bg-green-500/10 opacity-70' : 'border-black/10 bg-white'
                     }`}
                   >
                     {isAdmin ? (
                       <form action={toggleTask}>
                         <input type="hidden" name="id" value={t.id} />
                         <button
-                          aria-label={t.done ? 'Mark open' : 'Mark done'}
                           className={`h-6 w-6 rounded-full border-2 text-xs font-black leading-5 ${
                             t.done
                               ? 'bg-green-500 border-green-500 text-white'
@@ -594,42 +950,28 @@ export function PortalClient({
                     ) : (
                       <span
                         className={`h-6 w-6 rounded-full border-2 text-xs font-black leading-5 text-center ${
-                          t.done
-                            ? 'bg-green-500 border-green-500 text-white'
-                            : 'border-[#c65a2e] text-transparent'
+                          t.done ? 'bg-green-500 border-green-500 text-white' : 'border-[#c65a2e] text-transparent'
                         }`}
                       >
                         ✓
                       </span>
                     )}
                     <div className="flex-1 min-w-0">
-                      <p
-                        className={`text-sm font-bold text-[#111] ${
-                          t.done ? 'line-through' : ''
-                        }`}
-                      >
-                        {t.title}
-                      </p>
+                      <p className={`text-sm font-bold text-[#111] ${t.done ? 'line-through' : ''}`}>{t.title}</p>
                       {t.note && <p className="text-xs text-[#555]">{t.note}</p>}
                       {t.dueDate && !t.done && (
-                        <p className="text-xs text-[#c65a2e] font-bold mc-mono mt-0.5">
-                          Due {fmtDate(t.dueDate)}
-                        </p>
+                        <p className="text-xs text-[#c65a2e] font-bold mc-mono mt-0.5">Due {fmtDate(t.dueDate)}</p>
                       )}
                     </div>
                     {isAdmin && (
                       <form action={deleteTask}>
                         <input type="hidden" name="id" value={t.id} />
-                        <button className="text-xs font-bold text-red-400 hover:text-red-600">
-                          Delete
-                        </button>
+                        <button className="text-xs font-bold text-red-400 hover:text-red-600">Delete</button>
                       </form>
                     )}
                   </div>
                 ))}
-                {data.tasks.length === 0 && (
-                  <p className="text-sm text-[#999] italic">Nothing on the list right now.</p>
-                )}
+                {data.tasks.length === 0 && <p className="text-sm text-[#999] italic">Nothing on the list right now.</p>}
               </div>
             </div>
           )}
@@ -640,60 +982,79 @@ export function PortalClient({
               <h1 className="text-3xl font-bold text-[#111] mb-2">Documents</h1>
               <p className="text-[#555] mb-8">
                 {isAdmin
-                  ? 'Upload deliverables and reference documents for Christina.'
+                  ? 'Upload production assets — optionally attach them to a deliverable.'
                   : 'Plans, drafts, and finished assets — download anytime.'}
               </p>
               {isAdmin && (
                 <form action={uploadDocument} className={`${panelCls} mb-6 space-y-3 max-w-3xl`}>
-                  <input
-                    name="label"
-                    placeholder="Label shown to Christina — e.g. Execution Plan (PDF)"
-                    className={inputCls}
-                  />
+                  <input name="label" placeholder="Label shown to Christina — e.g. Signature Talk Script v1" className={inputCls} />
                   <div className="flex flex-wrap items-center gap-3">
-                    <input type="file" name="file" required className="text-xs flex-1 min-w-[180px]" />
+                    <input type="file" name="file" required className="text-xs flex-1 min-w-[160px]" />
+                    <select name="deliverableId" defaultValue="" className={smallInputCls}>
+                      <option value="">Not linked to a deliverable</option>
+                      {all.map((d) => (
+                        <option key={d.id} value={d.id}>{d.title}</option>
+                      ))}
+                    </select>
                     <button className={primaryBtn}>Upload</button>
                   </div>
                 </form>
               )}
               <div className="space-y-3 max-w-3xl">
                 {data.documents.map((doc) => (
-                  <div
-                    key={doc.id}
-                    className="flex items-center justify-between gap-4 p-4 rounded-xl border border-black/10 bg-white"
-                  >
+                  <div key={doc.id} className="flex items-center justify-between gap-4 p-4 rounded-xl border border-black/10 bg-white">
                     <a href={`/api/files/${doc.id}`} className="flex items-center gap-4 min-w-0 group">
                       <div className="w-2 h-10 rounded-full flex-shrink-0 bg-[#1d3557]" />
                       <div className="min-w-0">
-                        <p className="font-bold text-sm text-[#111] truncate group-hover:text-[#1d3557]">
-                          {doc.label}
-                        </p>
+                        <p className="font-bold text-sm text-[#111] truncate group-hover:text-[#1d3557]">{doc.label}</p>
                         <p className="text-xs text-[#555] mc-mono">
-                          {fmtBytes(doc.size)} · added {fmtDate(doc.uploadedAt)}
+                          {fmtBytes(doc.size)} · {fmtDate(doc.uploadedAt)}
+                          {doc.deliverableTitle && ` · 📎 ${doc.deliverableTitle}`}
                         </p>
                       </div>
                     </a>
                     <div className="flex items-center gap-4 flex-shrink-0">
-                      <a
-                        href={`/api/files/${doc.id}`}
-                        className="text-xs font-black mc-mono text-[#1d3557] hover:underline"
-                      >
+                      <a href={`/api/files/${doc.id}`} className="text-xs font-black mc-mono text-[#1d3557] hover:underline">
                         DOWNLOAD ↓
                       </a>
                       {isAdmin && (
                         <form action={deleteDocument}>
                           <input type="hidden" name="id" value={doc.id} />
-                          <button className="text-xs font-bold text-red-400 hover:text-red-600">
-                            Delete
-                          </button>
+                          <button className="text-xs font-bold text-red-400 hover:text-red-600">Delete</button>
                         </form>
                       )}
                     </div>
                   </div>
                 ))}
-                {data.documents.length === 0 && (
-                  <p className="text-sm text-[#999] italic">No documents yet.</p>
-                )}
+                {data.documents.length === 0 && <p className="text-sm text-[#999] italic">No documents yet.</p>}
+              </div>
+            </div>
+          )}
+
+          {/* ---------------- ACTIVITY LOG (admin) ---------------- */}
+          {activeSection === 'activity' && isAdmin && (
+            <div>
+              <h1 className="text-3xl font-bold text-[#111] mb-2">Activity Log</h1>
+              <p className="text-[#555] mb-8">Who changed what, when — including automated status changes.</p>
+              <div className="space-y-2 max-w-3xl">
+                {data.activity.map((a) => (
+                  <div key={a.id} className="flex items-start gap-3 p-3 rounded-lg bg-white border border-black/10">
+                    <span
+                      className={`mt-0.5 px-2 py-0.5 rounded-full text-[9px] font-black mc-mono uppercase flex-shrink-0 ${
+                        a.actor === 'system'
+                          ? 'bg-purple-500/15 text-purple-700'
+                          : a.actor === 'glenn'
+                            ? 'bg-[#1d3557]/10 text-[#1d3557]'
+                            : 'bg-[#c65a2e]/15 text-[#c65a2e]'
+                      }`}
+                    >
+                      {a.actor}
+                    </span>
+                    <span className="text-sm text-[#333] flex-1">{a.action}</span>
+                    <span className="text-[10px] mc-mono text-[#999] flex-shrink-0">{fmtDateTime(a.createdAt)}</span>
+                  </div>
+                ))}
+                {data.activity.length === 0 && <p className="text-sm text-[#999] italic">No activity yet.</p>}
               </div>
             </div>
           )}
@@ -711,28 +1072,26 @@ export function PortalClient({
                     {isAdmin ? 'C' : 'G'}
                   </div>
                   <div>
-                    <p className="font-bold">
-                      {isAdmin ? 'Christina Skytt (Client)' : 'Glenn Carter (Producer)'}
-                    </p>
-                    <p className="text-sm text-[#555]">Secure channel · auto-refreshing</p>
+                    <p className="font-bold">{isAdmin ? 'Christina Skytt (Client)' : 'Glenn Carter (Producer)'}</p>
+                    <p className="text-sm text-[#555]">Secure channel · auto-refreshing · read receipts</p>
                   </div>
                 </div>
                 <div className="flex-1 overflow-y-auto space-y-3 mb-4">
                   {msgs.length === 0 ? (
-                    <p className="text-sm text-[#999] text-center mt-8">
-                      No messages yet. Start the conversation below.
-                    </p>
+                    <p className="text-sm text-[#999] text-center mt-8">No messages yet. Start the conversation below.</p>
                   ) : (
                     msgs.map((m) => (
                       <div key={m.id} className={`flex ${m.mine ? 'justify-end' : 'justify-start'}`}>
-                        <div
-                          className={`p-3 rounded-2xl max-w-lg ${
-                            m.mine ? 'bg-[#1d3557] text-white' : 'bg-[#f2efe6] text-[#111]'
-                          }`}
-                        >
+                        <div className={`p-3 rounded-2xl max-w-lg ${m.mine ? 'bg-[#1d3557] text-white' : 'bg-[#f2efe6] text-[#111]'}`}>
+                          {m.tag && (
+                            <p className={`text-[10px] mc-mono font-black mb-1 ${m.mine ? 'text-white/70' : 'text-[#1d3557]'}`}>
+                              📌 {m.tag}
+                            </p>
+                          )}
                           <p className="whitespace-pre-wrap break-words">{m.body}</p>
                           <p className={`text-[10px] mt-1 ${m.mine ? 'text-white/60' : 'text-[#999]'}`}>
                             {new Date(m.createdAt).toLocaleString()}
+                            {m.mine && (m.readAt ? ' · Read ✓✓' : ' · Delivered ✓')}
                           </p>
                         </div>
                       </div>
@@ -744,22 +1103,30 @@ export function PortalClient({
                     e.preventDefault();
                     sendMessage();
                   }}
-                  className="flex gap-3"
+                  className="space-y-2"
                 >
-                  <input
-                    type="text"
-                    value={msgInput}
-                    onChange={(e) => setMsgInput(e.target.value)}
-                    placeholder="Type your message..."
-                    className="flex-1 px-4 py-3 border border-black/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d3557]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={msgSending || !msgInput.trim()}
-                    className="px-6 py-3 bg-[#1d3557] text-white rounded-lg font-medium hover:bg-[#122947] transition disabled:opacity-60"
-                  >
-                    {msgSending ? 'Sending…' : 'Send'}
-                  </button>
+                  <select value={msgTag} onChange={(e) => setMsgTag(e.target.value)} className={`${smallInputCls} w-full`}>
+                    <option value="">No deliverable tag</option>
+                    {all.map((d) => (
+                      <option key={d.id} value={d.title}>📌 {d.title}</option>
+                    ))}
+                  </select>
+                  <div className="flex gap-3">
+                    <input
+                      type="text"
+                      value={msgInput}
+                      onChange={(e) => setMsgInput(e.target.value)}
+                      placeholder="Type your message..."
+                      className="flex-1 px-4 py-3 border border-black/10 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1d3557]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={msgSending || !msgInput.trim()}
+                      className="px-6 py-3 bg-[#1d3557] text-white rounded-lg font-medium hover:bg-[#122947] transition disabled:opacity-60"
+                    >
+                      {msgSending ? 'Sending…' : 'Send'}
+                    </button>
+                  </div>
                 </form>
               </div>
             </div>
@@ -769,30 +1136,19 @@ export function PortalClient({
           {activeSection === 'contact' && !isAdmin && (
             <div>
               <h1 className="text-3xl font-bold text-[#111] mb-2">Contact Glenn</h1>
-              <p className="text-[#555] mb-8">
-                Reach me directly, any time — or use Secure Messages and I’ll reply there.
-              </p>
+              <p className="text-[#555] mb-8">Reach me directly, any time — or use Secure Messages and I’ll reply there.</p>
               <div className="grid gap-4 sm:grid-cols-3 max-w-3xl">
-                <a
-                  href={`tel:${phone}`}
-                  className="bg-[#1d3557] hover:bg-[#122947] text-white rounded-2xl p-6 text-center transition"
-                >
+                <a href={`tel:${phone}`} className="bg-[#1d3557] hover:bg-[#122947] text-white rounded-2xl p-6 text-center transition">
                   <p className="text-3xl mb-2">📞</p>
                   <p className="font-black mc-mono text-sm uppercase">Call</p>
                   <p className="text-xs text-white/70 mt-1 mc-mono">{phone}</p>
                 </a>
-                <a
-                  href={`sms:${phone}`}
-                  className="bg-[#c65a2e] hover:bg-[#a84a24] text-white rounded-2xl p-6 text-center transition"
-                >
+                <a href={`sms:${phone}`} className="bg-[#c65a2e] hover:bg-[#a84a24] text-white rounded-2xl p-6 text-center transition">
                   <p className="text-3xl mb-2">💬</p>
                   <p className="font-black mc-mono text-sm uppercase">Text</p>
                   <p className="text-xs text-white/70 mt-1 mc-mono">{phone}</p>
                 </a>
-                <a
-                  href={`mailto:${email}`}
-                  className="bg-white border border-black/10 hover:bg-black/5 text-[#111] rounded-2xl p-6 text-center transition"
-                >
+                <a href={`mailto:${email}`} className="bg-white border border-black/10 hover:bg-black/5 text-[#111] rounded-2xl p-6 text-center transition">
                   <p className="text-3xl mb-2">✉️</p>
                   <p className="font-black mc-mono text-sm uppercase">Email</p>
                   <p className="text-xs text-[#555] mt-1 mc-mono break-all">{email}</p>

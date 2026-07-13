@@ -25,7 +25,9 @@ export async function GET() {
       id: m.id,
       sender: m.sender,
       body: m.body,
+      tag: m.tag,
       createdAt: m.createdAt.toISOString(),
+      readAt: m.readAt ? m.readAt.toISOString() : null,
       mine: m.sender === me,
     })),
   });
@@ -36,7 +38,8 @@ export async function POST(req: NextRequest) {
   if (!role) return new NextResponse('Unauthorized', { status: 401 });
   const data = await req.json().catch(() => null);
   const body = String(data?.body ?? '').trim().slice(0, 5000);
+  const tag = String(data?.tag ?? '').trim().slice(0, 120);
   if (!body) return new NextResponse('Empty message', { status: 400 });
-  await db.message.create({ data: { sender: senderFor(role), body } });
+  await db.message.create({ data: { sender: senderFor(role), body, tag } });
   return NextResponse.json({ ok: true });
 }

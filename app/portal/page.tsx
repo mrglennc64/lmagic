@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function Portal() {
   await requireRole('client');
-  const data = await loadPortalData();
+  const data = await loadPortalData('client');
   return (
     <PortalClient
       role="client"

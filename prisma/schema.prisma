@@ -16,15 +16,33 @@ model Update {
 }
 
 model Deliverable {
-  id        String   @id @default(cuid())
-  phase     Int // 1 or 2
-  title     String
-  detail    String   @default("")
-  // not_started | in_progress | in_review | done
-  status    String   @default("not_started")
-  note      String   @default("")
-  sortOrder Int      @default(0)
-  updatedAt DateTime @updatedAt
+  id           String        @id @default(cuid())
+  phase        Int // 1..5
+  title        String
+  detail       String        @default("")
+  // not_started | in_progress | waiting_christina | waiting_glenn | review_needed | completed
+  status       String        @default("not_started")
+  note         String        @default("") // visible to Christina
+  internalNote String        @default("") // admin only
+  assignedTo   String        @default("glenn") // glenn | christina | external
+  dueDate      DateTime?
+  dependsOnId  String?
+  dependsOn    Deliverable?  @relation("Dependency", fields: [dependsOnId], references: [id])
+  dependents   Deliverable[] @relation("Dependency")
+  subtasks     Subtask[]
+  documents    Document[]
+  sortOrder    Int           @default(0)
+  updatedAt    DateTime      @updatedAt
+}
+
+model Subtask {
+  id            String      @id @default(cuid())
+  deliverable   Deliverable @relation(fields: [deliverableId], references: [id], onDelete: Cascade)
+  deliverableId String
+  title         String
+  done          Boolean     @default(false)
+  sortOrder     Int         @default(0)
+  createdAt     DateTime    @default(now())
 }
 
 model Task {
@@ -40,15 +58,25 @@ model Message {
   id        String    @id @default(cuid())
   sender    String // "glenn" | "christina"
   body      String
+  tag       String    @default("") // optional deliverable title this message refers to
   createdAt DateTime  @default(now())
   readAt    DateTime?
 }
 
 model Document {
-  id         String   @id @default(cuid())
-  label      String
-  filename   String // stored name inside uploads/
-  original   String // original filename for download
-  size       Int      @default(0)
-  uploadedAt DateTime @default(now())
+  id            String       @id @default(cuid())
+  label         String
+  filename      String // stored name inside uploads/
+  original      String // original filename for download
+  size          Int          @default(0)
+  deliverable   Deliverable? @relation(fields: [deliverableId], references: [id], onDelete: SetNull)
+  deliverableId String?
+  uploadedAt    DateTime     @default(now())
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  actor     String // glenn | christina | system
+  action    String
+  createdAt DateTime @default(now())
 }
