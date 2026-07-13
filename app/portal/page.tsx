@@ -11,8 +11,8 @@ export default async function Portal() {
     <PortalClient
       role="client"
       data={data}
-      phone={process.env.NEXT_PUBLIC_PHONE ?? ''}
-      email={process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? ''}
+      phone={process.env.CONTACT_PHONE ?? ''}
+      email={process.env.CONTACT_EMAIL ?? ''}
     />
   );
 }
