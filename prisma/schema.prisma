@@ -1,0 +1,54 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Update {
+  id        String   @id @default(cuid())
+  title     String
+  body      String
+  pinned    Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+model Deliverable {
+  id        String   @id @default(cuid())
+  phase     Int // 1 or 2
+  title     String
+  detail    String   @default("")
+  // not_started | in_progress | in_review | done
+  status    String   @default("not_started")
+  note      String   @default("")
+  sortOrder Int      @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+model Task {
+  id        String    @id @default(cuid())
+  title     String
+  note      String    @default("")
+  dueDate   DateTime?
+  done      Boolean   @default(false)
+  createdAt DateTime  @default(now())
+}
+
+model Message {
+  id        String    @id @default(cuid())
+  sender    String // "glenn" | "christina"
+  body      String
+  createdAt DateTime  @default(now())
+  readAt    DateTime?
+}
+
+model Document {
+  id         String   @id @default(cuid())
+  label      String
+  filename   String // stored name inside uploads/
+  original   String // original filename for download
+  size       Int      @default(0)
+  uploadedAt DateTime @default(now())
+}

@@ -1,0 +1,15 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+.mc-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; letter-spacing: 0.02em; }
+.mc-pulse { animation: mc-pulse 1.6s ease-in-out infinite; }
+@keyframes mc-pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+
+body { @apply font-body antialiased; background: #faf8f3; color: #111; }
+
+.wordmark { letter-spacing: 0.35em; }
+.smallcaps { letter-spacing: 0.18em; text-transform: uppercase; }
