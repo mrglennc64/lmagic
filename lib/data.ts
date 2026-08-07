@@ -1,10 +1,16 @@
 import { db } from './db';
+import { HIDDEN_PHASES } from './phases';
 import type { PortalData } from '@/components/PortalClient';
 
 export async function loadPortalData(role: 'client' | 'admin'): Promise<PortalData> {
+  // The client never receives deliverables from a hidden phase, so hidden work
+  // cannot leak through counts, progress bars, or the weekly checkpoint.
+  const hideFromClient = role !== 'admin' && HIDDEN_PHASES.length > 0;
+
   const [updates, deliverables, tasks, documents, activity] = await Promise.all([
     db.update.findMany({ orderBy: [{ pinned: 'desc' }, { createdAt: 'desc' }] }),
     db.deliverable.findMany({
+      where: hideFromClient ? { phase: { notIn: HIDDEN_PHASES } } : {},
       orderBy: [{ phase: 'asc' }, { sortOrder: 'asc' }],
       include: {
         subtasks: { orderBy: { sortOrder: 'asc' } },
@@ -14,6 +20,9 @@ export async function loadPortalData(role: 'client' | 'admin'): Promise<PortalDa
     }),
     db.task.findMany({ orderBy: [{ done: 'asc' }, { dueDate: 'asc' }, { createdAt: 'asc' }] }),
     db.document.findMany({
+      where: hideFromClient
+        ? { OR: [{ deliverableId: null }, { deliverable: { phase: { notIn: HIDDEN_PHASES } } }] }
+        : {},
       orderBy: { uploadedAt: 'desc' },
       include: { deliverable: { select: { title: true } } },
     }),

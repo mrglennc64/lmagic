@@ -98,7 +98,7 @@ export async function createDeliverable(formData: FormData) {
   await requireRole('admin');
   const title = String(formData.get('title') ?? '').trim();
   const phase = Number(formData.get('phase'));
-  if (!title || !Number.isInteger(phase) || phase < 1 || phase > 5) return;
+  if (!title || !Number.isInteger(phase) || phase < 1 || phase > 6) return;
   const last = await db.deliverable.findFirst({
     where: { phase },
     orderBy: { sortOrder: 'desc' },

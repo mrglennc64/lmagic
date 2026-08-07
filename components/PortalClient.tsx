@@ -1,5 +1,6 @@
 'use client';
 
+import { HIDDEN_PHASES } from '@/lib/phases';
 import { useEffect, useMemo, useState } from 'react';
 import {
   addSubtask,
@@ -76,6 +77,7 @@ export const PHASES: Record<number, string> = {
   3: 'Course Build',
   4: 'Outreach & PR',
   5: 'Quarterly Review',
+  6: 'Power Goals LIVE',
 };
 
 const STATUS: Record<string, { label: string; bar: string; pill: string; dot: string }> = {
@@ -740,8 +742,13 @@ export function PortalClient({
                 if (items.length === 0) return null;
                 return (
                   <div key={num} className="bg-white border border-black/10 rounded-2xl p-4 sm:p-6 mb-6">
-                    <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-[#555] mb-5">
-                      Phase {num} — {label}
+                    <h2 className="text-xs font-black mc-mono uppercase tracking-widest text-[#555] mb-5 flex items-center gap-2 flex-wrap">
+                      <span>Phase {num} — {label}</span>
+                      {isAdmin && HIDDEN_PHASES.includes(Number(num)) && (
+                        <span className="normal-case tracking-normal text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 border border-orange-300">
+                          Hidden from Christina
+                        </span>
+                      )}
                     </h2>
                     <div className="space-y-3">{items.map(deliverableCard)}</div>
                   </div>
