@@ -67,8 +67,9 @@ export async function loadPortalData(role: 'client' | 'admin'): Promise<PortalDa
       id: doc.id,
       label: doc.label,
       original: doc.original,
-      size: doc.size,
+      size: Number(doc.size), // BigInt in the DB — serialize for the client
       uploadedAt: doc.uploadedAt.toISOString(),
+      uploadedBy: doc.uploadedBy,
       deliverableTitle: doc.deliverable?.title ?? null,
     })),
     activity: activity.map((a) => ({

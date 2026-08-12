@@ -68,7 +68,8 @@ model Document {
   label         String
   filename      String // stored name inside uploads/
   original      String // original filename for download
-  size          Int          @default(0)
+  size          BigInt       @default(0) // BigInt: videos can exceed the 2 GB Int ceiling
+  uploadedBy    String       @default("glenn") // glenn | christina
   deliverable   Deliverable? @relation(fields: [deliverableId], references: [id], onDelete: SetNull)
   deliverableId String?
   uploadedAt    DateTime     @default(now())

@@ -18,6 +18,7 @@ import {
   toggleTask,
   uploadDocument,
 } from '@/app/actions';
+import { VideoUploader } from '@/components/VideoUploader';
 
 // ---------- types (serialized from the server page) ----------
 
@@ -48,6 +49,7 @@ type Doc = {
   original: string;
   size: number;
   uploadedAt: string;
+  uploadedBy: string;
   deliverableTitle: string | null;
 };
 type Activity = { id: string; actor: string; action: string; createdAt: string };
@@ -137,7 +139,13 @@ const fmtDateTime = (iso: string) =>
   });
 
 const fmtBytes = (n: number) =>
-  n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+  n >= 1073741824
+    ? `${(n / 1073741824).toFixed(2)} GB`
+    : n >= 1048576
+      ? `${(n / 1048576).toFixed(1)} MB`
+      : n >= 1024
+        ? `${Math.round(n / 1024)} KB`
+        : `${n} B`;
 
 const dateInputValue = (iso: string | null) => (iso ? iso.slice(0, 10) : '');
 
@@ -148,6 +156,7 @@ const ICONS: Record<string, string> = {
   updates: 'M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z',
   tasks: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-1 7l-3 3-1.5-1.5',
   documents: 'M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z',
+  uploads: 'M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12',
   'secure-message':
     'M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z',
   contact: 'M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z',
@@ -306,6 +315,7 @@ export function PortalClient({
       label: 'Reports & Documents',
       items: [
         { id: 'documents', label: 'Documents' },
+        { id: 'uploads', label: isAdmin ? "Christina's Files" : 'Upload Videos' },
         ...(isAdmin ? [{ id: 'activity', label: 'Activity Log' }] : []),
       ],
     },
@@ -1008,7 +1018,7 @@ export function PortalClient({
                 </form>
               )}
               <div className="space-y-3 max-w-3xl">
-                {data.documents.map((doc) => (
+                {data.documents.filter((doc) => doc.uploadedBy !== 'christina').map((doc) => (
                   <div key={doc.id} className="flex items-center justify-between gap-4 p-4 rounded-xl border border-black/10 bg-white">
                     <a href={`/api/files/${doc.id}`} className="flex items-center gap-4 min-w-0 group">
                       <div className="w-2 h-10 rounded-full flex-shrink-0 bg-[#1d3557]" />
@@ -1034,6 +1044,66 @@ export function PortalClient({
                   </div>
                 ))}
                 {data.documents.length === 0 && <p className="text-sm text-[#999] italic">No documents yet.</p>}
+              </div>
+            </div>
+          )}
+
+          {/* ---------------- UPLOADS (client sends video → admin downloads) ---------------- */}
+          {activeSection === 'uploads' && (
+            <div>
+              <h1 className="text-3xl font-bold text-[#111] mb-2">
+                {isAdmin ? "Christina's Files" : 'Upload Videos'}
+              </h1>
+              <p className="text-[#555] mb-8">
+                {isAdmin
+                  ? 'Everything Christina has sent — download and pull it into production.'
+                  : 'Send me your video files here — drag them in, and I take it from there.'}
+              </p>
+
+              {!isAdmin && (
+                <div className="max-w-3xl mb-8">
+                  <VideoUploader />
+                </div>
+              )}
+
+              <div className="space-y-3 max-w-3xl">
+                {data.documents
+                  .filter((doc) => doc.uploadedBy === 'christina')
+                  .map((doc) => (
+                    <div
+                      key={doc.id}
+                      className="flex items-center justify-between gap-4 p-4 rounded-xl border border-black/10 bg-white"
+                    >
+                      <div className="flex items-center gap-4 min-w-0">
+                        <div className="w-2 h-10 rounded-full flex-shrink-0 bg-[#c65a2e]" />
+                        <div className="min-w-0">
+                          <p className="font-bold text-sm text-[#111] truncate">{doc.label}</p>
+                          <p className="text-xs text-[#555] mc-mono">
+                            {fmtBytes(doc.size)} · {fmtDate(doc.uploadedAt)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-4 flex-shrink-0">
+                        <a
+                          href={`/api/files/${doc.id}`}
+                          className="text-xs font-black mc-mono text-[#1d3557] hover:underline"
+                        >
+                          DOWNLOAD ↓
+                        </a>
+                        {isAdmin && (
+                          <form action={deleteDocument}>
+                            <input type="hidden" name="id" value={doc.id} />
+                            <button className="text-xs font-bold text-red-400 hover:text-red-600">Delete</button>
+                          </form>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                {data.documents.filter((doc) => doc.uploadedBy === 'christina').length === 0 && (
+                  <p className="text-sm text-[#999] italic">
+                    {isAdmin ? 'Nothing uploaded yet.' : 'Nothing uploaded yet — drop your first video above.'}
+                  </p>
+                )}
               </div>
             </div>
           )}
