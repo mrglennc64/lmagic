@@ -1,6 +1,6 @@
 node_modules/
 .next/
-uploads/
+/uploads/
 prisma/*.db
 prisma/*.db-journal
 .env
